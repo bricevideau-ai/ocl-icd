@@ -389,8 +389,12 @@ unsafe fn find_and_check_platforms(handles: Vec<*mut c_void>) -> (Vec<VendorIcd>
 
         let plt_ids_raw = get_function_addr(dlh, ext, "clIcdGetPlatformIDsKHR");
         let plt_info_raw = get_function_addr(dlh, ext, "clGetPlatformInfo");
-        if plt_ids_raw.is_null() {
-            debug!(D_WARN, "Missing clIcdGetPlatformIDsKHR symbol in ICD, skipping it");
+        // C skips an ICD when EITHER discovery symbol is missing
+        // (ocl_icd_loader.c: "Missing symbols in ICD, skipping it"); match it
+        // exactly -- an ICD without clGetExtensionFunctionAddress is not
+        // loadable under C, so accepting it here would break drop-in parity.
+        if ext.is_none() || plt_ids_raw.is_null() {
+            debug!(D_WARN, "Missing symbols in ICD, skipping it");
             continue;
         }
         let plt_fn: IcdGetPlatformIDs = std::mem::transmute(plt_ids_raw);
