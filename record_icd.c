@@ -13,8 +13,13 @@
  * ocl_interface.yaml (the same database the loader's compile-time
  * slot_of() assertions are generated from); they must stay in sync.
  *
- * Build:  cc -shared -fPIC -O2 -o record_icd.so record_icd.c
- * Run:    see run_trailing_test.sh (sets OCL_ICD_VENDORS + RECORD_ARGS_FILE).
+ * Build:  librecord_icd.la (-module) in the top-level Makefile.am, same
+ *         pattern as libdummycl; standalone: cc -shared -fPIC -O2 -o
+ *         record_icd.so record_icd.c
+ * Run:    shared test suite -- tests/testsuite-trailing-args.at sets
+ *         OCL_ICD_VENDORS + RECORD_ARGS_FILE. Loader-agnostic: the C loader
+ *         is the fidelity baseline and passes by construction; the gate
+ *         exists because the Rust port's old 10-register trampoline did not.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -97,6 +102,17 @@ cl_int clIcdGetPlatformIDsKHR(cl_uint num_entries, cl_platform_id *platforms,
     if (num_platforms) *num_platforms = 1;
     if (num_entries > 0 && platforms) platforms[0] = &platform_obj;
     return 0;
+}
+
+/* The C loader skips an ICD outright when clGetExtensionFunctionAddress is
+ * missing (ocl_icd_loader.c: "Missing symbols in ICD, skipping it"), so a
+ * well-formed minimal ICD must export it. Returning NULL for every name is
+ * what an ICD with no extensions does; the loader then resolves all its
+ * symbols by dlsym alone. */
+void *clGetExtensionFunctionAddress(const char *func_name)
+{
+    (void)func_name;
+    return NULL;
 }
 
 /* --- dispatch-table implementations: record everything by value --- */

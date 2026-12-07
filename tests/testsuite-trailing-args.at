@@ -1,0 +1,27 @@
+AT_BANNER([Trailing-argument ABI conformance (wide entry points)])
+
+dnl The six wide entry points (11-14 parameters) must deliver EVERY argument
+dnl to the vendor ICD. The Rust port's old 10-register usize trampoline
+dnl silently dropped the trailing ones -- clEnqueue{Read,Write}Image lost the
+dnl event handle, clEnqueueMapImage lost the errcode pointer, and the three
+dnl BufferRect entry points lost the DMA destination pointer. The typed
+dnl forwarders fixed that; this gate keeps it fixed. The C loader is the
+dnl fidelity baseline and passes by construction, so the test runs in both
+dnl configurations.
+dnl
+dnl record_icd logs every argument BY VALUE and never dereferences a pointer
+dnl argument, so a truncating loader fails cleanly instead of crashing; the
+dnl probe diffs each recorded argument against the unique sentinel it sent.
+AT_SETUP([wide entry points deliver every argument to the vendor ICD])
+AT_UNSET([OCL_ICD_FILENAMES])
+AT_UNSET([OCL_ICD_ASSUME_ICD_EXTENSION])
+AT_UNSET([OCL_ICD_DEBUG])
+AT_UNSET([EMULATE_INTEL_ICD])
+AT_EXPORT([OCL_ICD_VENDORS],[$abs_top_builddir/.libs/librecord_icd.so],
+	  [RECORD_ARGS_FILE],[$abs_top_builddir/trailing_args.log])
+dnl record_icd appends to its log: start from an empty file so a stale line
+dnl from a previous run can never mask a dropped argument in this one.
+AT_CHECK([rm -f $abs_top_builddir/trailing_args.log], [0], [ignore])
+AT_CHECK([run_trailing_args_through_our_ICDL], [0], [stdout], [stderr])
+AT_CHECK([grep "^PASS: all arguments of all six wide entry points arrived intact$" stdout], [0], [ignore])
+AT_CLEANUP
