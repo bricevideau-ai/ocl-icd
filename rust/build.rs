@@ -10,7 +10,8 @@
 //
 // The slot tables (src/slots.rs, src/gen_forwarders.rs) are generated
 // before cargo runs, by: ruby icd_generator.rb --mode rust-generate
-// (rust/build-loader.sh); rust/scripts/gen_bindings.py is the parity oracle.
+// (rust/build-loader.sh). Ruby is the sole generator in the tree; the
+// python predecessor was gated byte-identical against it and retired.
 use std::{env, fs};
 
 fn main() {

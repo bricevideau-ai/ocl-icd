@@ -28,7 +28,7 @@ fi
 # Generate the Rust slot tables (src/slots.rs, src/gen_forwarders.rs) with
 # the SAME interpreter and database the C loader's generated files come from:
 # icd_generator.rb --mode rust-generate. One generator, one YAML parser,
-# zero crate dependencies (the port oracle lives in rust/scripts/).
+# zero crate dependencies (ruby is the sole generator in the tree).
 YAML="$SRCDIR_RUST/../ocl_interface.yaml"
 for c in "$TOP/ocl_interface.yaml" "$(dirname "$SRCDIR_RUST")/ocl_interface.yaml" "$TOP/../ocl_interface.yaml"; do
   [ -f "$c" ] && YAML="$c" && break

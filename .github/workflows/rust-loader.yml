@@ -22,6 +22,14 @@ jobs:
       # presence in the built FILE is the whole proof; make check has
       # already shown the library works.
       - run: nm -D --defined-only .libs/libOpenCL.so.1.0.0 | grep -q "ocl_icd_rs_test_has_unloadable@@OPENCL_RUST"
+      # trailing-arg gate: the six wide entry points (11-14 params) must
+      # deliver EVERY argument -- the pre-typed-loader 10-register trampoline
+      # silently dropped args past the 10th (gate proved red on the old build;
+      # rust/tests/ holds the record ICD, the probe, and the negative control).
+      - run: ./rust/tests/run_trailing_test.sh "$PWD/.libs/libOpenCL.so.1.0.0"
+      # type-safety negative control: a too-short call against a wide typed
+      # slot signature must FAIL to compile (E0061).
+      - run: ./rust/tests/check_compile_fail.sh
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

@@ -29,7 +29,6 @@ pub type InitLayer = unsafe extern "C" fn(
 ) -> cl_int;
 
 pub struct VendorIcd {
-    pub path: String,
     pub dl_handle: *mut c_void,
     /// clGetExtensionFunctionAddress (dlsym'd from the ICD).
     pub ext_fn_ptr: Option<ExtFnAddr>,
@@ -63,7 +62,6 @@ pub struct Registry {
     pub vendors: Vec<VendorIcd>,
     pub platforms: Vec<PlatformIcd>,
     pub layers: Vec<LayerIcd>,
-    pub ok: bool,
 }
 
 pub static REGISTRY: OnceLock<Registry> = OnceLock::new();
@@ -529,7 +527,6 @@ unsafe fn find_and_check_platforms(handles: Vec<*mut c_void>) -> (Vec<VendorIcd>
 
         if valid != 0 {
             vendors.push(VendorIcd {
-                path: String::new(),
                 dl_handle: dlh,
                 ext_fn_ptr: ext,
                 num_platforms: core::cell::Cell::new(valid),
@@ -593,7 +590,6 @@ unsafe fn build_registry() -> Registry {
                 crate::clib::dlclose(h);
                 continue;
             }
-            let _ = deinit_raw;
             // Copy the layer's dispatch table into a loader-owned box.
             let mut t = DispTable {
                 slots: [core::ptr::null_mut(); NUM_DISPATCH_SLOTS],
@@ -612,12 +608,10 @@ unsafe fn build_registry() -> Registry {
         }
     }
 
-    let _ = &vendors;
     Registry {
         vendors,
         platforms,
         layers,
-        ok: true,
     }
 }
 

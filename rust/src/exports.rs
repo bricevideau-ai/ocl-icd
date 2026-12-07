@@ -2,9 +2,7 @@
 //! ocl_icd_loader.c: deinit state first, then layer chain, then per-object
 //! ICD dispatch. Generated generic entry points live in gen_forwarders.rs.
 use crate::debug::{D_LOG, D_WARN};
-#[allow(unused_imports)]
-use crate::debug::D_TRACE;
-use crate::dispatch::{object_dispatch, slot_fn, TableCell, NUM_DISPATCH_SLOTS};
+use crate::dispatch::{object_dispatch, slot_fn, slot_of, TableCell, NUM_DISPATCH_SLOTS};
 use crate::registry::{init, registry};
 use crate::types::*;
 use core::ffi::c_void;
@@ -17,35 +15,30 @@ use crate::debug;
 pub static DEINIT: AtomicBool = AtomicBool::new(false);
 pub static DEINITING: AtomicBool = AtomicBool::new(false);
 
-/// Uniform usize-register marshalling of one entry-point argument (all
-/// OpenCL args are pointers or integers; the 6-slot extern "C" trampoline is
-/// ABI-correct on LP64).
-pub fn marshal_arg<T>(x: &T) -> usize {
-    let mut b = [0u8; 8];
-    let n = core::mem::size_of::<T>().min(8);
-    unsafe { std::ptr::copy_nonoverlapping(x as *const T as *const u8, b.as_mut_ptr(), n) };
-    u64::from_le_bytes(b) as usize
-}
-
 /// Entry-point wrapper used by the generated forwarders (same semantics as
 /// `entry!`, macro-exported so gen_forwarders.rs can invoke it).
+///
+/// Typed design: the DEINIT stub and the layer slot are transmuted to the
+/// entry's OWN signature and called with the real arguments -- rustc checks
+/// arity at every call site, so a too-short call is a build error (proved by
+/// rust/tests/compile_fail_arity.rs). The old usize trampoline marshalled
+/// args into a 10-element array and silently dropped everything past the
+/// 10th; the single D_TRACE emission replaces the old double trace.
 #[macro_export]
 macro_rules! gen_entry {
-    ($name:ident, $slot:expr, $rt:ty, ($($argn:ident : $argt:ty),*), [$($padn:ident),*], $body:path) => {
+    ($name:ident, $slot:expr, $rt:ty, ($($argn:ident : $argt:ty),*), $body:path) => {
         const _: () = assert!(
             $crate::dispatch::slot_of(stringify!($name)) == $slot,
             "gen_entry: slot argument disagrees with DISPATCH_SLOT_NAMES");
         #[no_mangle]
-        pub extern "C" fn $name($($argn: $argt),* $(, $padn: usize)*) -> $rt {
+        pub extern "C" fn $name($($argn: $argt),*) -> $rt {
             $crate::debug::dbg($crate::debug::D_TRACE, format_args!("-> {}", stringify!($name)));
             if $crate::exports::DEINIT.load(std::sync::atomic::Ordering::Acquire) {
-                type __F = unsafe extern "C" fn(usize, ...) -> usize;
                 let __fp = unsafe { *$crate::exports::deinit_dispatch_table().add($slot) };
                 if !__fp.is_null() {
+                    type __F = unsafe extern "C" fn($($argt),*) -> $rt;
                     let __f: __F = unsafe { std::mem::transmute(__fp) };
-                    let mut __it = [$($crate::exports::marshal_arg(&$argn),)* $($crate::exports::marshal_arg(&$padn),)*];
-                    let __r = unsafe { __f(__it[0], __it[1], __it[2], __it[3], __it[4], __it[5], __it[6], __it[7], __it[8], __it[9]) };
-                    return unsafe { std::mem::transmute_copy::<usize, $rt>(&__r) };
+                    return unsafe { __f($($argn),*) };
                 }
                 return unsafe { std::mem::zeroed::<$rt>() };
             }
@@ -54,15 +47,12 @@ macro_rules! gen_entry {
                 if let Some(layer) = reg.layers.first() {
                     let __fp = layer.table.slots[$slot];
                     if !__fp.is_null() {
-                        type __F = unsafe extern "C" fn(usize, ...) -> usize;
+                        type __F = unsafe extern "C" fn($($argt),*) -> $rt;
                         let __f: __F = unsafe { std::mem::transmute(__fp) };
-                        let mut __it = [$($crate::exports::marshal_arg(&$argn),)* $($crate::exports::marshal_arg(&$padn),)*];
-                    let __r = unsafe { __f(__it[0], __it[1], __it[2], __it[3], __it[4], __it[5], __it[6], __it[7], __it[8], __it[9]) };
-                        return unsafe { std::mem::transmute_copy::<usize, $rt>(&__r) };
+                        return unsafe { __f($($argn),*) };
                     }
                 }
             }
-            debug!($crate::debug::D_TRACE, "-> {}", stringify!($name));
             unsafe { $body($($argn),*) }
         }
     };
@@ -72,21 +62,19 @@ macro_rules! gen_entry {
 /// Used by the hand-written specials; gen_forwarders.rs defines its own
 /// `gen_entry!` with the same semantics for the generated set.
 macro_rules! entry {
-    ($name:ident, $slot:expr, $rt:ty, ($($argn:ident : $argt:ty),*), [$($padn:ident),*], $body:path) => {
+    ($name:ident, $slot:expr, $rt:ty, ($($argn:ident : $argt:ty),*), $body:path) => {
         const _: () = assert!(
             $crate::dispatch::slot_of(stringify!($name)) == $slot,
             "entry: slot argument disagrees with DISPATCH_SLOT_NAMES");
         #[no_mangle]
-        pub extern "C" fn $name($($argn: $argt),* $(, $padn: usize)*) -> $rt {
+        pub extern "C" fn $name($($argn: $argt),*) -> $rt {
             $crate::debug::dbg($crate::debug::D_TRACE, format_args!("-> {}", stringify!($name)));
             if $crate::exports::DEINIT.load(std::sync::atomic::Ordering::Acquire) {
-                type __F = unsafe extern "C" fn(usize, ...) -> usize;
                 let __fp = unsafe { *$crate::exports::deinit_dispatch_table().add($slot) };
                 if !__fp.is_null() {
+                    type __F = unsafe extern "C" fn($($argt),*) -> $rt;
                     let __f: __F = unsafe { std::mem::transmute(__fp) };
-                    let mut __it = [$($crate::exports::marshal_arg(&$argn),)* $($crate::exports::marshal_arg(&$padn),)*];
-                    let __r = unsafe { __f(__it[0], __it[1], __it[2], __it[3], __it[4], __it[5], __it[6], __it[7], __it[8], __it[9]) };
-                    return unsafe { std::mem::transmute_copy::<usize, $rt>(&__r) };
+                    return unsafe { __f($($argn),*) };
                 }
                 return unsafe { std::mem::zeroed::<$rt>() };
             }
@@ -95,19 +83,17 @@ macro_rules! entry {
                 if let Some(layer) = reg.layers.first() {
                     let __fp = layer.table.slots[$slot];
                     if !__fp.is_null() {
-                        type __F = unsafe extern "C" fn(usize, ...) -> usize;
+                        type __F = unsafe extern "C" fn($($argt),*) -> $rt;
                         let __f: __F = unsafe { std::mem::transmute(__fp) };
-                        let mut __it = [$($crate::exports::marshal_arg(&$argn),)* $($crate::exports::marshal_arg(&$padn),)*];
-                    let __r = unsafe { __f(__it[0], __it[1], __it[2], __it[3], __it[4], __it[5], __it[6], __it[7], __it[8], __it[9]) };
-                        return unsafe { std::mem::transmute_copy::<usize, $rt>(&__r) };
+                        return unsafe { __f($($argn),*) };
                     }
                 }
             }
-            debug!($crate::debug::D_TRACE, "-> {}", stringify!($name));
             unsafe { $body($($argn),*) }
         }
     };
 }
+
 
 unsafe fn write_string(s: &str, size: usize, value: *mut c_void, size_ret: *mut usize) -> cl_int {
     let need = s.len() + 1;
@@ -122,41 +108,6 @@ unsafe fn write_string(s: &str, size: usize, value: *mut c_void, size_ret: *mut 
         *size_ret = need;
     }
     CL_SUCCESS
-}
-
-/// 8-byte LE-ordered bit pattern of a by-value arg (u64/flags), for uniform
-/// marshalling through usize registers.
-pub fn val<T: Copy>(x: &T) -> usize {
-    let mut b = [0u8; 8];
-    let n = core::mem::size_of::<T>().min(8);
-    unsafe { std::ptr::copy_nonoverlapping(x as *const T as *const u8, b.as_mut_ptr(), n) };
-    u64::from_le_bytes(b) as usize
-}
-
-/// Uniform 6-register trampoline call into a dispatch slot (usize marshalled).
-/// NULL slot -> 0 (NULL pointer / CL-shaped nothing).
-pub unsafe fn call_by_slot(table: *mut *mut c_void, slot: usize, args: &[usize]) -> usize {
-    call_by_slot_n(table, slot, args, args.len())
-}
-
-pub unsafe fn call_by_slot_void(table: *mut *mut c_void, slot: usize, args: &[usize]) {
-    let _ = call_by_slot(table, slot, args);
-}
-
-pub unsafe fn call_by_slot_n(table: *mut *mut c_void, slot: usize, args: &[usize], nargs: usize) -> usize {
-    let f = slot_fn(table, slot);
-    if f.is_null() {
-        return 0;
-    }
-    // 10 general-purpose registers on LP64: pass the whole prefix, zero-pad
-    // the rest. Functions with >10 args have stack-carried ones we cannot
-    // marshal from a slice length alone (documented limitation).
-    type F = unsafe extern "C" fn(usize, usize, usize, usize, usize, usize, usize, usize, usize, usize) -> u64;
-    let mut a = [0usize; 10];
-    let n = nargs.min(args.len()).min(10);
-    a[..n].copy_from_slice(&args[..n]);
-    let f: F = std::mem::transmute(f);
-    f(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9]) as usize
 }
 
 /// The dispatch table for a platform handle. Generated entry points resolve
@@ -211,7 +162,9 @@ pub fn deinit_dispatch_table() -> *const *mut c_void {
 static DEINIT_TABLE: OnceLock<TableCell> = OnceLock::new();
 
 extern "C" fn clGetPlatformIDs_unsupp(
-    _a0: usize, _a1: usize, _a2: usize, _a3: usize, _a4: usize, _a5: usize,
+    _num_entries: cl_uint,
+    _platforms: *mut cl_platform_id,
+    _num_platforms: *mut cl_uint,
 ) -> cl_int {
     CL_PLATFORM_NOT_FOUND_KHR
 }
@@ -273,11 +226,16 @@ unsafe fn clGetPlatformInfo_body(
         platform
     };
     match platform_dispatch_table(platform) {
-        Some(t) => call_by_slot(
-            t,
-            1,
-            &[platform as usize, param_name as usize, size, value as usize, size_ret as usize],
-        ) as cl_int,
+        Some(t) => {
+            let __fp = slot_fn(t, slot_of("clGetPlatformInfo"));
+            // NULL slot keeps the zero-shaped return (see crate header note).
+            if __fp.is_null() {
+                return 0;
+            }
+            let __f: unsafe extern "C" fn(cl_platform_id, cl_platform_info, usize, *mut c_void, *mut usize) -> cl_int =
+                unsafe { std::mem::transmute(__fp) };
+            unsafe { __f(platform, param_name, size, value, size_ret) }
+        }
         None => CL_INVALID_PLATFORM,
     }
 }
@@ -301,6 +259,11 @@ unsafe fn platform_from_properties(properties: *const cl_context_properties) -> 
     None
 }
 
+type CreateCtxFn = unsafe extern "C" fn(
+    *const cl_context_properties, cl_uint, *const cl_device_id,
+    *mut c_void, *mut c_void, *mut cl_int,
+) -> cl_context;
+
 unsafe fn clCreateContext_body(
     properties: *const cl_context_properties,
     num_devices: cl_uint,
@@ -317,11 +280,14 @@ unsafe fn clCreateContext_body(
             return core::ptr::null_mut();
         }
         match platform_dispatch_table(plat) {
-            Some(t) => call_by_slot(
-                t,
-                4,
-                &[properties as usize, num_devices as usize, devices as usize, pfn_notify as usize, user_data as usize, errcode_ret as usize],
-            ) as *mut c_void,
+            Some(t) => {
+                let __fp = slot_fn(t, slot_of("clCreateContext"));
+                if __fp.is_null() {
+                    return core::ptr::null_mut();
+                }
+                let __f: CreateCtxFn = unsafe { std::mem::transmute(__fp) };
+                unsafe { __f(properties, num_devices, devices, pfn_notify, user_data, errcode_ret) }
+            }
             None => {
                 if !errcode_ret.is_null() {
                     *errcode_ret = CL_INVALID_PLATFORM;
@@ -341,13 +307,18 @@ unsafe fn clCreateContext_body(
         core::ptr::null_mut()
     } else {
         let t = object_dispatch(*devices);
-        call_by_slot(
-            t,
-            4,
-            &[properties as usize, num_devices as usize, devices as usize, pfn_notify as usize, user_data as usize, errcode_ret as usize],
-        ) as *mut c_void
+        let __fp = slot_fn(t, slot_of("clCreateContext"));
+        if __fp.is_null() {
+            return core::ptr::null_mut();
+        }
+        let __f: CreateCtxFn = unsafe { std::mem::transmute(__fp) };
+        unsafe { __f(properties, num_devices, devices, pfn_notify, user_data, errcode_ret) }
     }
 }
+
+type CreateCtxFromTypeFn = unsafe extern "C" fn(
+    *const cl_context_properties, cl_device_type, *mut c_void, *mut c_void, *mut cl_int,
+) -> cl_context;
 
 unsafe fn clCreateContextFromType_body(
     properties: *const cl_context_properties,
@@ -369,11 +340,14 @@ unsafe fn clCreateContextFromType_body(
         None => platform_dispatch_table(core::ptr::null_mut()),
     };
     match t {
-        Some(t) => call_by_slot(
-            t,
-            5,
-            &[properties as usize, val(&device_type), pfn_notify as usize, user_data as usize, errcode_ret as usize, 0],
-        ) as *mut c_void,
+        Some(t) => {
+            let __fp = slot_fn(t, slot_of("clCreateContextFromType"));
+            if __fp.is_null() {
+                return core::ptr::null_mut();
+            }
+            let __f: CreateCtxFromTypeFn = unsafe { std::mem::transmute(__fp) };
+            unsafe { __f(properties, device_type, pfn_notify, user_data, errcode_ret) }
+        }
         None => {
             if !errcode_ret.is_null() {
                 *errcode_ret = CL_INVALID_PLATFORM;
@@ -391,8 +365,20 @@ unsafe fn clWaitForEvents_body(num_events: cl_uint, event_list: *const cl_event)
     if e0.is_null() {
         return CL_INVALID_EVENT;
     }
-    call_by_slot(object_dispatch(e0), 41, &[num_events as usize, event_list as usize, 0, 0, 0, 0]) as cl_int
+    let t = object_dispatch(e0);
+    let __fp = slot_fn(t, slot_of("clWaitForEvents"));
+    // NULL slot keeps the zero-shaped return (see crate header note).
+    if __fp.is_null() {
+        return 0;
+    }
+    let __f: unsafe extern "C" fn(cl_uint, *const cl_event) -> cl_int =
+        unsafe { std::mem::transmute(__fp) };
+    unsafe { __f(num_events, event_list) }
 }
+
+type GetGLContextInfoFn = unsafe extern "C" fn(
+    *const cl_context_properties, u32, usize, *mut c_void, *mut usize,
+) -> cl_int;
 
 unsafe fn clGetGLContextInfoKHR_body(
     properties: *const cl_context_properties,
@@ -403,25 +389,31 @@ unsafe fn clGetGLContextInfoKHR_body(
 ) -> cl_int {
     match platform_from_properties(properties) {
         Some(plat) if !plat.is_null() => match platform_dispatch_table(plat) {
-            Some(t) => call_by_slot(
-                t,
-                74,
-                &[properties as usize, param_name as usize, size, value as usize, size_ret as usize, 0],
-            ) as cl_int,
+            Some(t) => {
+                let __fp = slot_fn(t, slot_of("clGetGLContextInfoKHR"));
+                // NULL slot keeps the zero-shaped return (see crate header note).
+                if __fp.is_null() {
+                    return 0;
+                }
+                let __f: GetGLContextInfoFn = unsafe { std::mem::transmute(__fp) };
+                unsafe { __f(properties, param_name, size, value, size_ret) }
+            }
             None => CL_INVALID_PLATFORM,
         },
         _ => CL_INVALID_PLATFORM,
     }
 }
 
+
 // ─────────────────────── exported specials ───────────────────────
 
-entry!(clGetPlatformIDs, 0, cl_int, (num_entries: cl_uint,  platforms: *mut cl_platform_id,  num_platforms: *mut cl_uint), [__pad0,__pad1,__pad2,__pad3,__pad4,__pad5,__pad6], clGetPlatformIDs_disp);
-entry!(clGetPlatformInfo, 1, cl_int, (platform: cl_platform_id,  param_name: cl_platform_info,  param_value_size: usize,  param_value: *mut c_void,  param_value_size_ret: *mut usize), [__pad0,__pad1,__pad2,__pad3,__pad4], clGetPlatformInfo_disp);
-entry!(clCreateContext, 4, cl_context, (properties: *const cl_context_properties,  num_devices: cl_uint,  devices: *const cl_device_id,  pfn_notify: *mut c_void,  user_data: *mut c_void,  errcode_ret: *mut cl_int), [__pad0,__pad1,__pad2,__pad3], clCreateContext_disp);
-entry!(clCreateContextFromType, 5, cl_context, (properties: *const cl_context_properties,  device_type: cl_device_type,  pfn_notify: *mut c_void,  user_data: *mut c_void,  errcode_ret: *mut cl_int), [__pad0,__pad1,__pad2,__pad3,__pad4], clCreateContextFromType_disp);
-entry!(clWaitForEvents, 41, cl_int, (num_events: cl_uint,  event_list: *const cl_event), [__pad0,__pad1,__pad2,__pad3,__pad4,__pad5,__pad6,__pad7], clWaitForEvents_disp);
-entry!(clGetGLContextInfoKHR, 74, cl_int, (properties: *const cl_context_properties,  param_name: u32,  param_value_size: usize,  param_value: *mut c_void,  param_value_size_ret: *mut usize), [__pad0,__pad1,__pad2,__pad3,__pad4], clGetGLContextInfoKHR_disp);
+entry!(clGetPlatformIDs, 0, cl_int, (num_entries: cl_uint, platforms: *mut cl_platform_id, num_platforms: *mut cl_uint), clGetPlatformIDs_disp);
+entry!(clGetPlatformInfo, 1, cl_int, (platform: cl_platform_id, param_name: cl_platform_info, param_value_size: usize, param_value: *mut c_void, param_value_size_ret: *mut usize), clGetPlatformInfo_disp);
+entry!(clCreateContext, 4, cl_context, (properties: *const cl_context_properties, num_devices: cl_uint, devices: *const cl_device_id, pfn_notify: *mut c_void, user_data: *mut c_void, errcode_ret: *mut cl_int), clCreateContext_disp);
+entry!(clCreateContextFromType, 5, cl_context, (properties: *const cl_context_properties, device_type: cl_device_type, pfn_notify: *mut c_void, user_data: *mut c_void, errcode_ret: *mut cl_int), clCreateContextFromType_disp);
+entry!(clWaitForEvents, 41, cl_int, (num_events: cl_uint, event_list: *const cl_event), clWaitForEvents_disp);
+entry!(clGetGLContextInfoKHR, 74, cl_int, (properties: *const cl_context_properties, param_name: u32, param_value_size: usize, param_value: *mut c_void, param_value_size_ret: *mut usize), clGetGLContextInfoKHR_disp);
+
 
 macro_rules! plain {
     ($name:ident, $body:path, ($($argn:ident : $argt:ty),*) -> $ret:ty) => {
@@ -569,7 +561,7 @@ pub unsafe extern "C" fn clUnloadPlatformCompiler_disp(platform: cl_platform_id)
     };
     match platform_dispatch_table(platform) {
         Some(t) => {
-            let f = crate::dispatch::slot_fn(t, 100);
+            let f = slot_fn(t, slot_of("clUnloadPlatformCompiler"));
             if f.is_null() {
                 return CL_INVALID_OPERATION;
             }
@@ -638,9 +630,7 @@ pub unsafe fn deinit_compound_body() -> cl_int {
         // sorting out of it. NB: deliberate divergence from C, whose second
         // loop walks _icds forward (same closes, opposite order).
         if !disable_unload {
-            for (i, v) in reg.vendors.iter().rev().enumerate() {
-                debug!(D_LOG, "XTRACE close-slot {} handle={:?} count={}", i, v.dl_handle, v.num_platforms.get());
-                
+            for v in reg.vendors.iter().rev() {
                 if v.num_platforms.get() == 0 {
                     crate::clib::dlclose(v.dl_handle);
                 }
